@@ -1,0 +1,297 @@
+# ThreeJS 多分支道路路网生成方案（参考 Fork 分叉传送带实现思路）
+
+> 
+> 背景参考：`fork.js`分叉传送带逻辑：**出入口点线 → 中心线 → 按宽度偏移得到边界线 → 边界线求交/裁剪/延长得到闭合多边形面 → 挤出厚度生成三维实体，挡板对应人行道**。道路系统复用这套「点‑线‑边界‑二维多边形‑挤出几何体」工作流，路网由 Node（节点）+ Edge（路段线段）构成，支持多岔路口、T字路口、十字路口、带人行道的多车道道路。
+> 核心类比对照
+
+| Fork 分叉传送带 | 道路路网系统 |
+| --- | --- |
+| input/output 出入口点数组 | Node 路网节点（路口节点、道路端点） |
+| segment 中心线 | Edge 道路中心线（车道线段） |
+| width 输送线总宽 | edge.width 道路总宽度（车道+人行道） |
+| halfW = width/2 半宽偏移 | halfWidth 半宽，中心线左右偏移生成道路边界线 |
+| polygon 顶面闭合四边形/梯形 | 道路闭合二维多边形（路口做边界求交、裁剪、延长） |
+| ExtrudeGeometry 挤出厚度生成实体路面 | ExtrudeGeometry 挤出生成道路实体 |
+| dangban 两侧挡板 | sidewalk 人行道（道路附属，类似挡板逻辑） |
+| 斜向分支边界求交、线段裁剪 | 路口多条道路边界线求交点，裁剪/延伸边界，生成路口拼接多边形 |
+
+## 一、路网基础数据结构（Node + Edge）
+
+### 1. Node 路网节点（对应 fork 的输入输出端点）
+
+存储路口/道路端点坐标，同一个 Node 可以挂载多条道路 Edge，形成三岔、四岔、多岔路口。
+
+```
+interface RoadNode {
+  id: string;
+  x: number;
+  z: number; // xz平面二维路网，y为高程
+  y: number;
+  /** 该节点连接的所有道路edgeId */
+  edgeIds: string[];
+}
+```
+
+### 2. Edge 道路线段（对应 fork 的 segment 中心线）
+
+每条 Edge 是**道路中心线**，从 NodeA 指向 NodeB；携带道路类型、车道参数、人行道配置。
+
+```
+type RoadType = "fourLane" | "twoLane" | "sidewalk";
+
+interface RoadEdge {
+  id: string;
+  /** 起止节点ID，构成道路中心线 */
+  startNodeId: string;
+  endNodeId: string;
+  roadType: RoadType;
+  /** 道路总物理宽度：车道+两侧人行道总和 */
+  totalWidth: number;
+  /** 车道部分宽度（总宽扣除人行道） */
+  laneWidth: number;
+  /** 是否启用两侧人行道，类比传送带挡板 */
+  hasSideWalk: boolean;
+  /** 单侧人行道宽度，类似dangbanThickness */
+  sideWalkWidth: number;
+  /** 道路路面挤出厚度，类比bodyThickness */
+  roadThickness: number;
+  /** 人行道挤出厚度，类比挡板高度 */
+  sideWalkThickness: number;
+}
+```
+
+## 二、整体开发流程：点 → 线 → 边界线 → 二维闭合多边形 → 三维几何体（复刻fork的create逻辑）
+
+> 
+> fork 执行链路：`initData`→`setData`解析点线 → 根据中心线+宽度计算四个角polygon顶点 → ExtrudeGeometry挤出实体 → 生成挡板、支撑腿、辅助箭头
+> 道路执行链路：`parseNetwork(路网数据)` → `buildCenterSegments`生成所有道路中心线 → `buildBoundaryLines`中心线左右偏移半宽得到道路两条边界线 → **路口边界求交/裁剪/延长**生成闭合多边形 → `extrudeShape`挤出路面实体 → 生成人行道（类比挡板） → 生成路口连接面片 → 组装Group，支持helper辅助线、update更新、获取包围盒
+
+### 步骤1：解析路网数据，构建中心线段（类比 fork setData）
+
+1. 根据 Node、Edge，把每一条 Edge 解析成**中心线Segment对象**，保存起点、终点、方向向量、垂直法向（xz平面逆时针旋转90度，复用fork内部`rotate90`工具函数）。
+2. 工具函数复用思路：
+   - `rotate90(v:Vector3)`：xz平面向量逆时针旋转90，获取中心线垂直方向，用于向左右偏移生成道路边界线，fork已有实现。
+   - `lineIntersect()`：xz平面两条直线求交点，**路口核心工具**，多条道路交汇时，边界线互相求交点，裁剪边界线段。
+3. 每一条Edge生成`RoadCenterSegment`，缓存：起点、终点、方向dir、垂直perp、总半宽`halfTotalW = totalWidth / 2`、车道半宽。
+
+```
+interface RoadCenterSegment {
+  edgeId: string;
+  start: THREE.Vector3;
+  end: THREE.Vector3;
+  dir: THREE.Vector3; //单位方向向量，沿道路前进方向
+  perp: THREE.Vector3; //垂直道路向左（xz平面rotate90）单位向量
+  halfTotalW: number; //道路总半宽
+  halfLaneW: number; //车道半宽
+  hasSideWalk: boolean;
+  sideWalkWidth: number;
+  roadThickness: number;
+  sideWalkThickness: number;
+}
+```
+
+### 步骤2：由中心线生成左右原始边界线（类比fork生成polygon四个顶点逻辑）
+
+对每一条`RoadCenterSegment`中心线，沿着`perp`垂直方向正负偏移`halfTotalW`，得到该路段**左右原始边界线段**。
+
+> 
+> 和fork传送带逻辑完全一致：
+> fork：`startA = start + startClipDir * halfW`；道路：左边界点=中心线点 + perp * halfTotalW；右边界点=中心线点 + perp * (-halfTotalW)
+
+每一段道路得到两条边界线段：
+
+- leftBoundary：`[leftStartPoint, leftEndPoint]`
+- rightBoundary：`[rightStartPoint, rightEndPoint]`
+
+> 
+> ⚠️注意：**原始边界线只是单条道路自身的边界，在路口交汇位置，边界线会互相交叉、重叠、缺口，不能直接作为多边形顶点；必须对同一个Node下所有相连道路的边界线做求交、裁剪、延长处理**，这就是fork斜向合流/分流分支处理polygon的核心逻辑迁移到路口。
+
+### 步骤3：路口边界线处理（核心难点，对应fork斜向分支polygon裁剪逻辑）
+
+fork处理合流斜向分支：斜向段的终点边界不是简单偏移，而是和主干段边界做相交计算，重新计算polygon顶点。
+道路中，**同一个Node（路口）连接N条道路，所有道路的边界线需要互相求交，裁剪、延伸边界线段，得到路口连续闭合轮廓**。
+
+处理逻辑：
+
+1. 遍历每一个`RoadNode`路口节点，取出所有连接该节点的`RoadCenterSegment`。
+2. 收集这些segment靠近路口端点的全部边界线段端点。
+3. 使用`lineIntersect()`计算不同道路边界直线之间交点：
+   - 场景A：两条道路边界线相交，使用交点替换原始端点，裁剪边界到交点；
+   - 场景B：边界线段没有相交，需要延长边界直线直到相交；
+4. 将裁剪/延长后的边界点，按照xz平面逆时针排序，生成**路口闭合轮廓多边形**；
+5. 区分两类多边形：
+   - 普通直路段多边形：非路口端没有其他道路连接，直接使用偏移后的四个点形成梯形/矩形；
+   - 路口拼接多边形：多条道路交汇，用边界求交后的点做闭合轮廓，填补路口缝隙，避免道路出现缺口、穿模。
+
+> 
+> 复用fork已有工具函数：
+> 
+> 
+> - `lineIntersect(p1,d1,p2,d2)` 直线求交点；
+> - `getTrimInterval`线段区间裁剪；`getSubRanges`求补集区间（可用于边界线段裁剪过滤）。
+
+### 步骤4：构建二维Shape（点连成闭合面，对应fork createFlatSurface）
+
+拿到处理完成闭合的xz平面顶点数组`polygon:Vector3[]`，使用`THREE.Shape`构建二维轮廓：
+
+```
+const shape = new THREE.Shape();
+shape.moveTo(polygon[0].x, polygon[0].z);
+for(let i=1;i<polygon.length;i++){
+  shape.lineTo(polygon[i].x, polygon[i].z);
+}
+shape.closePath();
+```
+
+> 
+> 和fork完全一样：Shape是XY平面，X对应世界X，Y对应世界Z；后续Extrude挤出，再`rotation.x = Math.PI / 2`旋转90度把shape放平到xz地面。
+
+### 步骤5：ExtrudeGeometry挤出得到三维路面实体（点线面→体）
+
+```
+const geo = new THREE.ExtrudeGeometry(shape,{
+  depth: segment.roadThickness,
+  bevelEnabled: false
+});
+const mesh = new THREE.Mesh(geo, roadMaterial);
+mesh.rotation.x = Math.PI / 2; //把shape从xy旋转放平到xz地面
+mesh.position.y = node.y;
+```
+
+> 
+> 完全复刻fork `createFlatSurface`路面生成逻辑。
+
+### 步骤6：生成人行道（类比fork的dangban挡板）
+
+人行道逻辑等价传送带挡板：
+
+1. 车道部分半宽`halfLaneW`，总道路半宽`halfTotalW`；两者之间的区域就是人行道。
+2. 沿着道路中心线垂直方向，向内偏移车道半宽、向外偏移总半宽，得到人行道内外两条边界线。
+3. 对边界线做路口裁剪求交，生成人行道闭合多边形，挤出厚度。
+4. 支持配置单侧/双侧人行道，类比fork挡板可以被裁剪（主干段挡板会被斜向分支裁掉一部分），路口处人行道边界同样需要裁剪，避免路口人行道互相重叠穿模。
+
+> 
+> fork的dangban逻辑迁移：
+> 
+> 
+> - fork：`connectionFaces`收集斜向分支端面，裁剪主干挡板区间；
+> - 道路：路口多条道路相交，收集相交边界，裁剪人行道轮廓，去掉路口重叠部分。
+
+### 步骤7：组装模型对象，封装RoadNetwork类（参考Fork类结构）
+
+整体封装`RoadNetwork extends THREE.Object3D`，参考Fork类成员方法：
+
+1. `constructor(options)`：接收路网原始数据nodes、edges；
+2. `initNetworkData()`：解析node、edge参数；
+3. `build()` 主入口：`clearModel()` → `buildCenterSegments()` → `buildBoundaryAndClip()` → `createRoadSurface()` → `createSideWalk()` → `createHelper()` → `applyCenterOffset()`包围盒居中（fork的applyCenterOffset逻辑，把路网模型包围盒中心对齐对象原点）；
+4. `clearModel()` 销毁子对象，`disposeObject()`释放geometry/material，完全复用fork资源销毁逻辑；
+5. `update({nodes,edges})`：更新路网，重新build，支持动态修改路网；
+6. `createHelper()`：绘制中心线箭头辅助线，边界调试线，类似fork ArrowHelper；
+7. `getGeoData()`：导出处理完成中心线segment数组，供路径寻路模块使用；
+8. `getModelSize()`：获取路网包围盒尺寸。
+
+## 三、关键工具函数清单（直接复用fork.js已有实现，只做少量适配）
+
+1. `rotate90(v:THREE.Vector3):THREE.Vector3` xz平面逆时针旋转90，获取垂直方向
+2. `lineIntersect(p1,d1,p2,d2)` xz平面两条直线求交点，返回{x,z}或者null；**路口边界求交核心**
+3. `getTrimInterval()`：线段相交裁剪区间
+4. `getSubRanges()`：裁剪区间求补集，获取保留线段区间，用于裁剪人行道、道路边界
+5. `disposeObject()`递归释放geometry、material资源
+6. `applyCenterOffset()`：计算全部多边形包围盒，把整个路网模型偏移，让包围盒中心对齐Object3D自身原点
+
+## 四、特殊场景处理方案
+
+### 1. 十字路口 / T字路口（多岔路口）
+
+同一个Node挂载多条Edge，全部边界线互相求交，裁剪延长边界，生成路口大闭合多边形，一次性挤出路口面片，消除缝隙。
+
+> 
+> fork是固定合流/分流；道路是任意N条线段交汇，算法更通用。
+
+### 2. 弯道（扩展）
+
+当前方案基础是直线段；如果需要弯道，把曲线离散成多段短直线segment，每一小段继续执行上面边界偏移+路口求交逻辑。
+
+### 3. 车道标线（附加）
+
+路面生成之后，基于中心线，向两侧偏移绘制车道线（LineSegments或者薄Mesh）。
+
+### 4. 多类型道路兼容
+
+- fourLane四车道：总宽度更大；
+- twoLane双车道；
+- sidewalk人行道独立道路。
+
+## 五、类伪代码结构（提供给AI直接生成代码参考）
+
+```
+import * as THREE from "three";
+
+export class RoadNetwork extends THREE.Object3D{
+  public props:{
+    nodes:RoadNode[],
+    edges:RoadEdge[],
+    roadMaterial:THREE.Material,
+    sidewalkMaterial:THREE.Material
+  }
+  public centerSegments:RoadCenterSegment[];
+  public centerOffset:{x:number,z:number};
+
+  constructor(options){
+    super();
+    this.name="RoadNetwork";
+    this.centerSegments=[];
+    this.initNetworkData(options);
+    this.build();
+  }
+
+  initNetworkData(options){/*解析nodes edges参数*/}
+  build(){
+    this.clearModel();
+    this.buildCenterSegments();
+    this.clipBoundaryAtJunction(); //路口边界求交裁剪延长，核心
+    this.createRoadSurface();
+    this.createSideWalk();
+    this.createHelper();
+    this.applyCenterOffset();
+  }
+
+  buildCenterSegments(){/*把node+edge转为RoadCenterSegment中心线对象*/}
+  clipBoundaryAtJunction(){
+    //遍历每个路口node，收集相连segment的边界线，lineIntersect求交点，裁剪边界线段
+  }
+  createRoadSurface(){
+    //遍历每段处理完的闭合polygon，shape+extrude生成路面mesh
+  }
+  createSideWalk(){
+    //类比fork createDangban，生成人行道，路口做裁剪
+  }
+
+  clearModel(){}
+  disposeObject(obj,disposeMat){/*复用fork释放逻辑*/}
+  applyCenterOffset(){/*计算所有polygon包围盒，模型居中，fork复制*/}
+  createHelper(){/*绘制中心线箭头，边界调试线*/}
+  update(newOptions){/*更新路网重新build*/}
+  getGeoData(){/*输出处理好的中心线，供寻路*/}
+}
+```
+
+## 六、开发注意点（踩坑，来自fork开发经验）
+
+1. 全部几何计算限定在**XZ二维平面**，Y只负责高程，向量运算`.y=0`，避免高程干扰平面求交；
+2. 浮点数误差：所有判断使用`1e‑6 /1e‑9`容差，不要直接`===0`；fork代码全部是这套容差体系；
+3. Shape轮廓顶点必须**逆时针顺序**，否则ExtrudeGeometry面会反转法线；
+4. 模型居中：`applyCenterOffset`非常重要，导出geo寻路数据的时候，坐标要补偿centerOffset偏移，和fork`getGeoData`逻辑完全一致；
+5. 资源释放：动态update更新路网时，旧的mesh geometry/material必须dispose，防止内存泄漏；
+6. 路口处理边界：**不要直接使用原始偏移的边界端点，必须求交裁剪**，否则路口会出现缝隙、重叠、面片穿插，和fork斜向分支不做求交就会穿模是同一个问题。
+
+## 七、和fork传送带核心差异点
+
+1. Fork：参数是固定输入输出点，分支数量固定（合流：2入1出；分流1入2出）；
+2. RoadNetwork：通用路网，任意N条Edge可以汇聚在同一个Node，支持2/3/4/N岔路口；
+3. Fork：polygon生成规则写死`startClipDir / endClipDir`；道路系统需要动态对所有交汇道路边界互相求交，动态生成闭合轮廓。
+
+> 
+> 相同底层原理：**中心线 + 宽度偏移得到边界线 → 边界求交裁剪得到闭合多边形 → Extrude挤出三维体，附属构件（人行道/挡板）同样使用边界裁剪逻辑生成。**
+
+如果你需要，我可以下一步输出完整可运行的RoadNetwork TS代码，直接基于fork工具函数迁移。

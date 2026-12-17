@@ -1,0 +1,23 @@
+{
+  "name": "@scene/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "commonjs",
+  "main": "dist/main/main.js",
+  "scripts": {
+    "build": "vite build -c vite.main.config.ts && vite build -c vite.preload.config.ts",
+    "dev": "pnpm build && node scripts/dev.js",
+    "start": "electron .",
+    "build:exe": "pnpm build && electron-builder --config electron-builder.yml",
+    "generate:thumbnails": "electron scripts/generate-thumbnails-main.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@scene/shared": "workspace:*",
+    "@types/node": "^22.7.5",
+    "electron": "^36.0.0",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.10"
+  }
+}

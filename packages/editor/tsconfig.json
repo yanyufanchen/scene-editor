@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["src/*"],
+      "@scene/shared": ["../shared/src/index.ts"],
+      "@scene/sdk/view": ["../scene-sdk/src/view/index.ts"],
+      "@scene/sdk/editor": ["../scene-sdk/src/editor/index.ts"]
+    },
+    "types": ["vite/client"]
+  },
+  "include": ["src", "vite.config.ts"]
+}

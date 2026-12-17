@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@scene/shared": ["../shared/src/index.ts"]
+    },
+    "types": ["node"]
+  },
+  "include": ["src", "vite.main.config.ts", "vite.preload.config.ts"]
+}

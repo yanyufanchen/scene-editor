@@ -1,0 +1,25 @@
+{
+  "name": "scene-editor",
+  "private": true,
+  "version": "0.1.0",
+  "description": "桌面端三维场景搭建编辑器",
+  "packageManager": "pnpm@10.7.0",
+  "scripts": {
+    "dev": "concurrently -k -n editor,desktop -c cyan,green \"pnpm dev:editor\" \"wait-on http-get://127.0.0.1:5173 && pnpm dev:desktop\"",
+    "dev:editor": "pnpm --filter @scene/editor dev",
+    "dev:desktop": "pnpm --filter @scene/desktop dev",
+    "build": "pnpm build:sdk && pnpm build:preview && pnpm build:editor && pnpm build:desktop",
+    "build:sdk": "pnpm --filter @scene/sdk build",
+    "build:editor": "pnpm --filter @scene/editor build",
+    "build:preview": "pnpm --filter @scene/preview-template build",
+    "build:desktop": "pnpm --filter @scene/desktop build",
+    "build:exe": "pnpm build && pnpm --filter @scene/desktop build:exe",
+    "generate:thumbnails": "pnpm --filter @scene/editor build:thumbnails && pnpm --filter @scene/desktop generate:thumbnails",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0",
+    "typescript": "^5.6.3",
+    "wait-on": "^8.0.1"
+  }
+}

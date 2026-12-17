@@ -1,0 +1,29 @@
+{
+  "name": "@scene/sdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/view.esm.js",
+  "exports": {
+    "./view": "./dist/view.esm.js",
+    "./editor": "./dist/editor.esm.js"
+  },
+  "scripts": {
+    "build": "vite build && vite build -c vite.umd.config.ts",
+    "dev": "vite build --watch",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@dgreenheck/ez-tree": "^1.1.0",
+    "@scene/shared": "workspace:*"
+  },
+  "peerDependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "three": "^0.187.0",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.10"
+  }
+}

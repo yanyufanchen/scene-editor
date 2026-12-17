@@ -1,0 +1,50 @@
+
+产品定位
+基于桌面端的可视化场景编辑器，产出物三种形态：
+    A. 编辑器工程文件（本地，可继续编辑）
+    B. 可直接预览（编辑器内置预览窗口，无需部署）
+    C. 预览 zip 包（json + sdk + html 模板 + 资产），解压放到任意静态服务器即可访问
+
+框架：
+1、electron做桌面端编辑器
+2、threejs封装的scene-sdk，封装三维渲染和编辑能力，提供给web预览模板和编辑端使用
+3、preview-template预览模板，用于编辑后的web预览
+
+三层职责
+
+    宿主层 desktop
+      窗口管理、文件对话框、资产库读写、工程存取（原子写）、
+      预览服务、zip 打包、缩略图落盘、日志
+      约束：渲染进程永远拿不到 fs / 原生模块；只经 preload 白名单
+
+    业务层 editor
+      Vue3 + Pinia + NaiveUI
+      DocumentStore（场景文档，唯一作者）
+      ViewStore（相机/选中/图层/工具，不导出）
+      HistoryStore（Op 栈）
+      AssetStore / ProjectStore
+      约束：不 import three 对象、不直接操作 canvas
+
+    渲染层 scene-sdk
+      three.js 对象树、渲染循环、笔刷、gizmo、拾取、导入导出
+      约束：不 import Vue；只通过显式 API + 事件与外部交互
+
+通信契约（两套，分开定义，避免混用）
+
+    (a) 命令式 API（有返回值 / 有 Promise，用于结构性操作）
+        例如：sdk.loadScene(doc) -> Promise<LoadReport>
+
+
+    (b) 事件回调（高频 / 交互反馈，用于 UI 跟随）
+        例如on('stroke:start' | 'stroke:move' | 'stroke:commit', ...)
+
+
+数据契约
+  编辑器构建场景描述json,用于场景保存、导出预览和二次编辑。
+json包含环境和场景模型元素信息: 地形、道路、建筑等
+
+编辑器视图状态、操作等不写入json
+
+
+要求：先完成整理框架流程，不完成内容细节，后续再填充，交付物包含桌面端编辑器、内置sdk可打包\编辑器的场景可预览、也可导出web预览包(包含json\sdk、web预览模板)
+  

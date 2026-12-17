@@ -1,0 +1,24 @@
+appId: com.scene.editor
+productName: 场景搭建编辑器
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**
+  - package.json
+extraResources:
+  - from: ../editor/dist
+    to: editor
+  - from: ../preview-template/dist
+    to: preview-template
+  - from: ../scene-sdk/dist/umd
+    to: scene-sdk
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false

@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-thumbnails/
+dist-electron/
+release/
+*.log
+.DS_Store
+.trae/
+_env.txt
+.tmp-tree/
+tmp-*.mjs
+tmp-*.vite.config.ts
